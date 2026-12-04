@@ -19,6 +19,8 @@ export const config = {
   jwtSecret,
   frontendUrls: (process.env.FRONTEND_URL || 'http://localhost:3000')
     .split(',').map(s => s.trim()).filter(Boolean),
+  geminiKey: process.env.GEMINI_API_KEY || '',
+  geminiModel: process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
   anthropicKey: process.env.ANTHROPIC_API_KEY || '',
   anthropicModel: process.env.ANTHROPIC_MODEL || 'claude-sonnet-5-5',
 };

@@ -2,15 +2,23 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { config } from '../config.js';
 import { asyncHandler } from '../middleware/http.js';
+import { query } from '../db.js';
 
 const router = Router();
-const bodySchema = z.object({ message: z.string().trim().min(1, 'Type a message first.').max(2000) });
+const bodySchema = z.object({
+  message: z.string().trim().min(1, 'Type a message first.').max(2000),
+  // earlier messages of this chat, so the assistant remembers the conversation
+  history: z.array(z.object({
+    role: z.enum(['user', 'assistant']),
+    text: z.string().max(4000),
+  })).max(20).optional().default([]),
+});
 
 const SYSTEM_PROMPT =
   'You are the NutriFit wellness assistant. Give practical, friendly, general wellness, nutrition, sleep, hydration and exercise guidance. ' +
   'You are not a doctor: never diagnose conditions or recommend medication or doses. If the user describes pain, symptoms, or a medical condition, ' +
   'tell them to speak with a qualified healthcare professional and to seek urgent care if symptoms are severe. ' +
-  'Keep answers under 150 words, use short bullet points when helpful, and end with a brief note that this is general wellness information.';
+  'Keep answers under 180 words, use short bullet points when helpful, and end with a brief note that this is general wellness information.';
 
 // Built-in answers (same rules the frontend demo used). Used when no AI key is set or the AI call fails.
 export function ruleBasedReply(message) {
@@ -23,7 +31,51 @@ export function ruleBasedReply(message) {
   return 'Build a balanced routine with small, consistent choices.\n\n• Fill half your plate with vegetables or fruit.\n• Include protein and whole grains at meals.\n• Move a little every day and stay hydrated.\n• Make time for restful sleep.\n\nStart with one habit you can maintain this week. This is general wellness information, not personalized medical advice.';
 }
 
-async function aiReply(message) {
+// Short description of the user's profile so answers are personal (name, goal, diet...).
+async function profileContext(userId) {
+  try {
+    const { rows } = await query(
+      'SELECT name, age, gender, height, weight, target_weight, goal, activity, diet, concerns FROM profiles WHERE user_id = $1',
+      [userId],
+    );
+    const p = rows[0];
+    if (!p) return '';
+    return ` The user's profile: name ${p.name || 'unknown'}, age ${p.age}, ${p.gender}, ${p.height} cm, ${p.weight} kg (target ${p.target_weight} kg), goal "${p.goal}", activity "${p.activity}", diet "${p.diet}"${p.concerns ? `, notes "${p.concerns}"` : ''}. Use it to personalise advice and call them by first name sometimes. Reply in the same language the user writes in (English, Urdu or Roman Urdu).`;
+  } catch (err) {
+    console.error('[assistant] profile lookup failed:', err.message);
+    return '';
+  }
+}
+
+// Free option: Google Gemini API (key from https://aistudio.google.com/apikey).
+async function geminiReply(message, history, context) {
+  const model = encodeURIComponent(config.geminiModel);
+  const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-goog-api-key': config.geminiKey },
+    body: JSON.stringify({
+      systemInstruction: { parts: [{ text: SYSTEM_PROMPT + context }] },
+      contents: [
+        ...history.map(m => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.text }] })),
+        { role: 'user', parts: [{ text: message }] },
+      ],
+      generationConfig: { maxOutputTokens: 800, temperature: 0.7 },
+    }),
+    signal: AbortSignal.timeout(20000),
+  });
+  if (!response.ok) throw new Error(`Gemini request failed with status ${response.status}`);
+  const data = await response.json();
+  const text = (data.candidates?.[0]?.content?.parts || []).map(part => part.text || '').join('').trim();
+  if (!text) throw new Error('Gemini returned no text');
+  return text;
+}
+
+async function aiReply(message, history, context) {
+  if (config.geminiKey) return geminiReply(message, history, context);
+  return claudeReply(message, history, context);
+}
+
+async function claudeReply(message, history, context) {
   const response = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
     headers: {
@@ -33,9 +85,9 @@ async function aiReply(message) {
     },
     body: JSON.stringify({
       model: config.anthropicModel,
-      max_tokens: 600,
-      system: SYSTEM_PROMPT,
-      messages: [{ role: 'user', content: message }],
+      max_tokens: 700,
+      system: SYSTEM_PROMPT + context,
+      messages: [...history.map(m => ({ role: m.role, content: m.text })), { role: 'user', content: message }],
     }),
     signal: AbortSignal.timeout(20000),
   });
@@ -48,13 +100,21 @@ async function aiReply(message) {
 
 // POST /api/assistant  { message } -> { reply }
 router.post('/', asyncHandler(async (req, res) => {
-  const { message } = bodySchema.parse(req.body);
+  const { message, history } = bodySchema.parse(req.body);
   // Safety rule first: medical questions always get the fixed safe answer, never an AI-generated one.
-  if (/pain|diagnos|medicine|disease|symptom/i.test(message) || !config.anthropicKey) {
+  if (/pain|diagnos|medicine|disease|symptom/i.test(message) || !(config.geminiKey || config.anthropicKey)) {
     return res.json({ reply: ruleBasedReply(message) });
   }
   try {
-    res.json({ reply: await aiReply(message) });
+    // the API needs the conversation to start with a user message and alternate roles
+    const clean = [];
+    for (const m of history) {
+      if (clean.length === 0 && m.role !== 'user') continue;
+      if (clean.length && clean.at(-1).role === m.role) clean.pop();
+      clean.push(m);
+    }
+    if (clean.at(-1)?.role === 'user') clean.pop();
+    res.json({ reply: await aiReply(message, clean, await profileContext(req.userId)) });
   } catch (err) {
     console.error('[assistant]', err.message);
     res.json({ reply: ruleBasedReply(message) });
