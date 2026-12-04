@@ -102,8 +102,13 @@ async function claudeReply(message, history, context) {
 router.post('/', asyncHandler(async (req, res) => {
   const { message, history } = bodySchema.parse(req.body);
   // Safety rule first: medical questions always get the fixed safe answer, never an AI-generated one.
-  if (/pain|diagnos|medicine|disease|symptom/i.test(message) || !(config.geminiKey || config.anthropicKey)) {
+  const debug = process.env.ASSISTANT_DEBUG === 'true';
+  if (/pain|diagnos|medicine|disease|symptom/i.test(message)) {
     return res.json({ reply: ruleBasedReply(message) });
+  }
+  if (!(config.geminiKey || config.anthropicKey)) {
+    const note = debug ? '\n\n[debug] No AI key found: GEMINI_API_KEY is empty on the server.' : '';
+    return res.json({ reply: ruleBasedReply(message) + note });
   }
   try {
     // the API needs the conversation to start with a user message and alternate roles
@@ -117,7 +122,8 @@ router.post('/', asyncHandler(async (req, res) => {
     res.json({ reply: await aiReply(message, clean, await profileContext(req.userId)) });
   } catch (err) {
     console.error('[assistant]', err.message);
-    res.json({ reply: ruleBasedReply(message) });
+    const note = debug ? `\n\n[debug] AI call failed: ${err.message}` : '';
+    res.json({ reply: ruleBasedReply(message) + note });
   }
 }));
 
