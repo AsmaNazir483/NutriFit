@@ -4,13 +4,21 @@ import { estimateFoodNutrition, searchNutritionFoods } from '../data/nutrition';
 
 // ---- connection ------------------------------------------------------------
 // Set VITE_API_URL in the frontend ".env" file (see backend/README.md). Default = local backend.
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:4000/api';
+const API_URL = import.meta.env.VITE_API_URL || '/api';
 const TOKEN_KEY = 'nutrifit_token';
 
 export const tokenStore = {
   get() { try { return typeof window !== 'undefined' ? window.localStorage.getItem(TOKEN_KEY) : null; } catch { return null; } },
   set(token) { try { window.localStorage.setItem(TOKEN_KEY, token); } catch { /* storage blocked */ } },
   clear() { try { window.localStorage.removeItem(TOKEN_KEY); } catch { /* storage blocked */ } },
+};
+
+// Set only by sign-up, so the welcome form (age, height, goals...) is shown after sign-up and never after a normal log in.
+const NEW_USER_KEY = 'nutrifit_new_user';
+export const newUserFlag = {
+  get() { try { return typeof window !== 'undefined' && window.localStorage.getItem(NEW_USER_KEY) === '1'; } catch { return false; } },
+  set() { try { window.localStorage.setItem(NEW_USER_KEY, '1'); } catch { /* storage blocked */ } },
+  clear() { try { window.localStorage.removeItem(NEW_USER_KEY); } catch { /* storage blocked */ } },
 };
 
 export const apiClient = axios.create({ baseURL: API_URL, timeout: 15000 });
@@ -38,11 +46,13 @@ async function call(promise) {
 export const authService = {
   async login({ email, password }) {
     const data = await call(apiClient.post('/auth/login', { email, password }));
+    newUserFlag.clear();
     tokenStore.set(data.token);
     return { email: data.email, name: data.name };
   },
   async signup({ name, email, password }) {
     const data = await call(apiClient.post('/auth/signup', { name, email, password }));
+    newUserFlag.set();
     tokenStore.set(data.token);
     return { email: data.email, name: data.name };
   },
@@ -84,9 +94,9 @@ export const analyticsService = {
 
 // ---- assistant -------------------------------------------------------------
 export const assistantService = {
-  async send(message) {
+  async send(message, history = []) {
     if (!tokenStore.get()) return 'Please log in to chat with the assistant.';
-    const data = await call(apiClient.post('/assistant', { message }));
+    const data = await call(apiClient.post('/assistant', { message, history: history.slice(-10).map(m => ({ role: m.role, text: String(m.text).slice(0, 4000) })) }));
     return data.reply;
   },
 };
