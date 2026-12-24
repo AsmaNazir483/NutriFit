@@ -76,8 +76,9 @@ export default function DietPlanner() {
    const result = await nutritionService.estimate(form);
    setEstimate(result);
    setStep('review');
-  } catch {
-   setCalculationError('Nutrition could not be calculated right now. Check the food details and try again; nothing has been added.');
+  } catch (err) {
+   console.error('Nutrition calculation failed:', err);
+   setCalculationError(err.message || 'Nutrition could not be calculated right now. Nothing has been added.');
   } finally {
    setCalculating(false);
   }
@@ -131,7 +132,7 @@ export default function DietPlanner() {
    {query && <Panel className="mt-3" title="Food library" subtitle="Sample values per serving · calculate your total before adding">
     {foodResults.map(food => <div key={food.name} className="flex items-center justify-between gap-3 border-t py-3"><div><strong className="text-sm">{food.name}</strong><p className="mt-1 text-xs text-muted-foreground">{food.servingSize} · {food.calories} kcal · {food.protein} g protein</p></div><Button variant="secondary" size="sm" onClick={() => openLibraryFood(food)}><Plus/> Add</Button></div>)}
     {foodSearchError && <p className="form-error" role="alert">{foodSearchError}</p>}
-    {!foodSearchError && foodResults.length === 0 && <EmptyState>No close food match. Use Add meal to request a simulated AI estimate.</EmptyState>}
+    {!foodSearchError && foodResults.length === 0 && <EmptyState>No close food match. Check the spelling or try a more common name.</EmptyState>}
    </Panel>}
   </div>
 
@@ -153,7 +154,7 @@ export default function DietPlanner() {
      <Field label="Meal category" name="category" value={form.category} onChange={changeFood} options={categories}/>
      <Field label="Ingredients or cooking method (optional)" name="details" type="textarea" value={form.details} onChange={changeFood} placeholder="e.g., homemade with 1 tbsp oil, chicken and potatoes" full/>
     </div>
-    <p className="nutrition-note">Known foods use the mock nutrition database. Unmatched foods use a broad simulated AI estimate that you can review and edit.</p>
+    <p className="nutrition-note">Use a serving such as “1 medium plate”, “1 cup” or “100 g”. If the food or serving is not recognised, you will see the reason here.</p>
     {calculationError && <p className="form-error" role="alert">{calculationError}</p>}
     <div className="form-actions"><Button variant="outline" type="button" onClick={closeEditor}>Cancel</Button><Button disabled={calculating}>{calculating ? <LoaderCircle className="animate-spin"/> : <Calculator/>}{calculating ? 'Calculating…' : 'Calculate nutrition'}</Button></div>
    </form> : estimate && <form onSubmit={save}>
